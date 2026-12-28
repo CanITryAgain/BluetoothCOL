@@ -1,1 +1,194 @@
 
+name: Crear APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Crear el proyecto
+        run: |
+          mkdir -p $(dirname settings.gradle)
+          cat > settings.gradle <<'FIN'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          include ':app'
+          FIN
+          mkdir -p $(dirname build.gradle)
+          cat > build.gradle <<'FIN'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+              id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
+          }
+          FIN
+          mkdir -p $(dirname app/build.gradle)
+          cat > app/build.gradle <<'FIN'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.example.bateriabt'
+              compileSdk 35
+              defaultConfig {
+                  applicationId 'com.example.bateriabt'
+                  minSdk 26
+                  targetSdk 35
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = '17' }
+          }
+          FIN
+          mkdir -p $(dirname app/src/main/AndroidManifest.xml)
+          cat > app/src/main/AndroidManifest.xml <<'FIN'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+
+              <application
+                  android:label="Batería BT"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          FIN
+          mkdir -p $(dirname app/src/main/java/com/example/bateriabt/MainActivity.kt)
+          cat > app/src/main/java/com/example/bateriabt/MainActivity.kt <<'FIN'
+          package com.example.bateriabt
+
+          import android.Manifest
+          import android.app.Activity
+          import android.bluetooth.BluetoothClass
+          import android.bluetooth.BluetoothDevice
+          import android.bluetooth.BluetoothManager
+          import android.content.pm.PackageManager
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
+
+          class MainActivity : Activity() {
+              private lateinit var lista: LinearLayout
+              private val reloj = Handler(Looper.getMainLooper())
+              private val refrescar = object : Runnable {
+                  override fun run() {
+                      mostrarDispositivos()
+                      reloj.postDelayed(this, 5000) // actualiza cada 5 segundos
+                  }
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  lista = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(48, 48, 48, 48)
+                  }
+                  setContentView(ScrollView(this).apply {
+                      fitsSystemWindows = true
+                      addView(lista)
+                  })
+                  if (!tienePermiso()) {
+                      requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 1)
+                  }
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  reloj.post(refrescar)
+              }
+
+              override fun onPause() {
+                  super.onPause()
+                  reloj.removeCallbacks(refrescar)
+              }
+
+              private fun tienePermiso() = Build.VERSION.SDK_INT < 31 ||
+                  checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+
+              private fun texto(contenido: String, tamano: Float) {
+                  lista.addView(TextView(this).apply {
+                      text = contenido
+                      textSize = tamano
+                      setPadding(0, 16, 0, 16)
+                  })
+              }
+
+              private fun mostrarDispositivos() {
+                  lista.removeAllViews()
+                  texto("Mis dispositivos Bluetooth", 24f)
+
+                  if (!tienePermiso()) {
+                      texto("Falta el permiso de \"Dispositivos cercanos\". Actívalo en Ajustes > Apps.", 16f)
+                      return
+                  }
+                  val adaptador = getSystemService(BluetoothManager::class.java).adapter
+                  if (adaptador == null || !adaptador.isEnabled) {
+                      texto("El Bluetooth está apagado.", 16f)
+                      return
+                  }
+                  val conectados = adaptador.bondedDevices.filter { estaConectado(it) }
+                  if (conectados.isEmpty()) {
+                      texto("No hay dispositivos conectados.", 16f)
+                      return
+                  }
+                  texto("Conectados: ${conectados.size}", 16f)
+                  for (d in conectados) {
+                      val nivel = bateria(d)
+                      val porcentaje = if (nivel in 0..100) "$nivel %" else "no disponible"
+                      texto("${d.name ?: d.address}\n${tipo(d)}\nBatería: $porcentaje", 18f)
+                  }
+              }
+
+              private fun tipo(d: BluetoothDevice) = when (d.bluetoothClass?.majorDeviceClass) {
+                  BluetoothClass.Device.Major.AUDIO_VIDEO -> "🎧 Sonido"
+                  BluetoothClass.Device.Major.PERIPHERAL -> "🖱️ Entrada"
+                  else -> "📱 Otro"
+              }
+
+              // Android no ofrece estas dos funciones públicamente: se llaman por "reflexión".
+              private fun estaConectado(d: BluetoothDevice): Boolean = try {
+                  d.javaClass.getMethod("isConnected").invoke(d) as Boolean
+              } catch (e: Exception) {
+                  false
+              }
+
+              private fun bateria(d: BluetoothDevice): Int = try {
+                  d.javaClass.getMethod("getBatteryLevel").invoke(d) as Int
+              } catch (e: Exception) {
+                  -1
+              }
+          }
+          FIN
+      - name: Compilar
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BateriaBT
+          path: app/build/outputs/apk/debug/app-debug.apk
